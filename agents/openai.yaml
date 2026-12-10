@@ -1,0 +1,4 @@
+interface:
+  display_name: "四边面布线与回路设计"
+  short_description: "按目标形体设计四边面边流、关节回路，校验变形与角色身体比例"
+  default_prompt: "使用 $quad-retopology 按目标自身的形体与用途设计布线，检查关键回路、尺寸和变形。"
