@@ -6,5 +6,6 @@
   },
   "homepage": "https://github.com/YILING0013/quad-retopology",
   "repository": "https://github.com/YILING0013/quad-retopology",
+  "license": "MIT",
   "keywords": ["blender", "retopology", "topology", "edge-flow", "quad-mesh"]
 }
