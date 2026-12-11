@@ -150,6 +150,7 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/blender_smoke
 | `scripts/` | Blender 脚本与纯 numpy 核心算法、自检和冒烟测试 |
 | `agents/openai.yaml` | Codex 界面中的显示名称与默认提示 |
 | `.claude-plugin/` | Claude Code 插件与插件市场清单 |
+| `LICENSE` | MIT 许可证 |
 
 ## 分支对照
 
@@ -157,3 +158,9 @@ blender -b --factory-startup --python-exit-code 1 --python scripts/blender_smoke
 |---|---|---|
 | `main` | 布线规则、规划工具、追环验收、度量、出图、切向优化 | 基础版 |
 | `feature/anatomical-edge-flow`（本分支） | 在 main 的基础上增加目标测绘、任务书、人体区域卡片、逐区复审和细节保留检查 | 不太稳定：可能更好，也可能更乱，按需使用 |
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)。你可以自由使用、复制、修改、合并、发布、分发、再授权和销售本项目，包括用于商业用途。唯一的要求是：在所有副本或主要部分中保留原版权声明和许可声明。
+
+本项目按“原样”提供，不附带任何明示或默示的担保。作者不对使用本技能产生的任何结果负责，包括布线质量和对模型文件的改动。使用前请备份你的 .blend 文件。

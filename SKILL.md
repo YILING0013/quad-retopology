@@ -1,6 +1,7 @@
 ---
 name: quad-retopology
 description: 在 Blender 中按目标形体设计、重拓扑或修整四边面网格：先测绘目标的细节与曲率并写任务书，按区域规划循环边与特征弧、关节支撑环、极点与加减线、边距疏密，逐区施工与复审；追踪验收可续选的闭环与接口边数，度量边流、四边面质量、贴合与细节保留，检查细分外观和形变；也用于评审已有布线及核对角色身体比例。仅在用户明确要求借鉴其他模型的布线时启用内置的参考布线子流程。Use for quad retopology (retopo), edge flow, edge loops and rings, pole placement, joint deformation loops, topology review and wireframe QA in Blender.
+license: MIT
 ---
 
 # 四边面布线与回路设计
