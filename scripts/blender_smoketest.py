@@ -7,7 +7,8 @@ torus 'SMOKE_Retopo' in a factory-startup session (nothing of yours is
 touched), then runs metrics -> optimize -> metrics -> views and checks that
 wobble, zig-zag and spacing improve while the vertices stay on the target.
 A mirrored half cylinder, a replacement mesh and Blender's native selector
-check loop tracing, interface counts and vertex-group safety.
+check loop tracing, interface counts and vertex-group safety; a sphere with
+a pit checks the target survey and the lost-detail checks.
 Prints 'SMOKETEST PASSED' or the failing checks.
 """
 from __future__ import annotations
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import blender_io as bio  # noqa: E402
 import bpy  # noqa: E402
 from blender_loop_smoketest import check_loop_tools  # noqa: E402
+from blender_survey_smoketest import check_survey  # noqa: E402
 from blender_views_smoketest import check_view_stages  # noqa: E402
 import retopo_metrics  # noqa: E402
 import retopo_optimize  # noqa: E402
@@ -83,6 +85,7 @@ def main():
     print(f"Blender {bpy.app.version_string}")
     check_loop_tools(out, chk)
     check_view_stages(out, chk, render=not a.no_render)
+    check_survey(out, chk, render=not a.no_render)
 
     if not a.no_render:
         imgs = retopo_views.run("SMOKE_Retopo", os.path.join(out, "views"), views=["front", "oblique_fl"],

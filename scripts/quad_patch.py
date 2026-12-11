@@ -14,7 +14,7 @@ check_patch(side_counts)
     feasibility / parity diagnosis for an n-sided patch before building it.
 transition_patch_uv(m_bottom, m_top, rows)
     parametric quad pattern that reduces the edge count from m_bottom to
-    m_top (difference must be even) with *spread-out* 3->1 units, one row band.
+    m_top (difference must be even) using 3->1 units staggered across the available rows.
 ngon_spokes(side_counts)
     spoke counts for filling a 3/5/n-sided patch with one centre pole.
 QuadLayout
@@ -122,9 +122,9 @@ def check_patch(side_counts):
                 msg = [f"{k} spread 3->1 unit(s) along {axis} (each: 2 valence-3 + 2 valence-5 poles)"]
                 if not ok:
                     msg.append("too steep for one band: split into two transition bands")
-                if rows < 2:
-                    msg.append("only 1 row across the transition: widen the zone to >= 2 rows "
-                               "so the change is spread out and the band can be aligned")
+                if rows <= 2 and k > 1:
+                    msg.append("only one reduction band is available while preserving the upper interface; "
+                               "widen the zone to stagger the units or re-route some reductions")
                 return {"ok": ok, "pattern": pat, "notes": msg}
         notes.append("both opposite pairs differ: split the patch with an inner curve into a grid "
                      "part and a transition part, or re-route a loop (3/5 pole pair) so one pair matches")
@@ -205,16 +205,13 @@ def grid_uv(m, n):
 
 
 def transition_patch_uv(m_bottom, m_top, rows):
-    """Reduce m_bottom -> m_top (m_bottom > m_top, even difference) inside a
-    patch of `rows` rows.  The 3->1 units sit in one band in the middle and
-    are spread evenly along it, separated by regular columns.
+    """生成按列与可用行错开的 3→1 四边面过渡。
 
-    3->1 unit (bottom A0..A3, top B0,B1, interior P,Q):
-        B0 ----------- B1
-        |  \\        /  |
-        |   P ------ Q  |
-        |   |        |  |
-        A0--A1------A2--A3
+    Args:
+        m_bottom, m_top: 上下接口边数，从下向上减少偶数条，扩列时调用方翻转面片。
+        rows: 两侧接口之间的面排数。三排起可错开收线，并给顶端接口留一排规则面。
+    Returns:
+        参数平面顶点、逆时针四边面和按接口方向排列的四条边界顶点链。
     """
     mb, mt = int(m_bottom), int(m_top)
     if mb < mt:
@@ -222,73 +219,57 @@ def transition_patch_uv(m_bottom, m_top, rows):
     if (mb - mt) % 2:
         raise ValueError("edge-count difference must be even for an all-quad transition")
     k = (mb - mt) // 2
-    unit_cols = _unit_columns(mt, k)
     rows = max(int(rows), 1)
-    # band sits low-middle so that its top row is interior whenever rows >= 2:
-    # interior rows can be aligned with the band, boundary rows cannot.
-    band = (rows - 1) // 2
-    verts = {}
-    uv = []
+    if not k:
+        return grid_uv(mt, rows)
+    columns = sorted(_unit_columns(mt, k))
+    # 一个列带只负责一次 3→1。相邻列带交替选上下两侧，使极点错开；保留最上方接口。
+    margin = max(rows // 4, 1)
+    first = min(margin, max(0, (rows - 2) // 2))
+    last = max(0, rows - 1 - margin)
+    count = min(k, last - first + 1)
+    levels = np.linspace(first, last, count, dtype=int) if count > 1 else [(rows - 1) // 2]
+    middle = (count + 1) // 2
+    order = [levels[i // 2 if i % 2 == 0 else middle + i // 2] for i in range(count)]
+    reduce_at = np.full(mt, -1, dtype=int)
+    for i, col in enumerate(columns):
+        reduce_at[col] = order[i % count]
 
-    def vid(key, s, t):
-        if key not in verts:
-            verts[key] = len(uv)
-            uv.append((s, t))
-        return verts[key]
-
-    # bottom-row index where each top column starts
-    starts = [0]
-    for col in range(mt):
-        starts.append(starts[-1] + (3 if col in unit_cols else 1))
-    assert starts[-1] == mb
-    aligned = np.array(starts, dtype=float) / mb       # top-of-band aligned over its columns
-    uniform_top = np.arange(mt + 1) / mt
-    faces = []
+    uv, faces, bnd = [], [], {"left": [], "right": []}
+    # 让每个减线单元有三个下缘边宽的占地。收线之后，向上方接口逐排恢复均匀间距。
     for j in range(rows + 1):
-        if j <= band:
-            for i in range(mb + 1):
-                vid(("r", j, i), i / mb, j / rows)
+        t = j / rows
+        per_col = np.where(reduce_at >= j, 3, 1)
+        starts = np.r_[0, np.cumsum(per_col)]
+        remaining = np.clip((rows - j) / (rows - reduce_at), 0, 1)
+        widths = 1 + np.where(reduce_at >= 0, 2 * remaining, 0)
+        bounds = np.r_[0, np.cumsum(widths)] / widths.sum()
+        s_row = np.interp(np.arange(starts[-1] + 1), starts, bounds)
+        row = list(range(len(uv), len(uv) + len(s_row)))
+        uv.extend((s, t) for s in s_row)
+        bnd["left"].append(row[0])
+        bnd["right"].append(row[-1])
+        if j == 0:
+            bnd["bottom"] = row
         else:
-            if j == rows:
-                w = 1.0
-            else:
-                w = (j - (band + 1)) / max(rows - (band + 1), 1)
-            s_row = (1 - w) * aligned + w * uniform_top
-            for i in range(mt + 1):
-                vid(("r", j, i), float(s_row[i]), j / rows)
-    for j in range(band):
-        for i in range(mb):
-            faces.append([verts[("r", j, i)], verts[("r", j, i + 1)],
-                          verts[("r", j + 1, i + 1)], verts[("r", j + 1, i)]])
-    for j in range(band + 1, rows):
-        for i in range(mt):
-            faces.append([verts[("r", j, i)], verts[("r", j, i + 1)],
-                          verts[("r", j + 1, i + 1)], verts[("r", j + 1, i)]])
-    # the band between row `band` (mb cols) and row `band+1` (mt cols)
-    for col in range(mt):
-        a = starts[col]
-        B0 = verts[("r", band + 1, col)]
-        B1 = verts[("r", band + 1, col + 1)]
-        if col in unit_cols:
-            A = [verts[("r", band, a + d)] for d in range(4)]
-            c00, c10 = np.array(uv[A[0]]), np.array(uv[A[3]])
-            c01, c11 = np.array(uv[B0]), np.array(uv[B1])
-
-            def bil(x, y):
-                return (1 - x) * (1 - y) * c00 + x * (1 - y) * c10 + (1 - x) * y * c01 + x * y * c11
-
-            P = vid(("p", col), *bil(1 / 3, 0.5))
-            Qv = vid(("q", col), *bil(2 / 3, 0.5))
-            faces += [[A[0], A[1], P, B0], [A[1], A[2], Qv, P],
-                      [A[2], A[3], B1, Qv], [P, Qv, B1, B0]]
-        else:
-            A0, A1 = verts[("r", band, a)], verts[("r", band, a + 1)]
-            faces.append([A0, A1, B1, B0])
-    bnd = {"bottom": [verts[("r", 0, i)] for i in range(mb + 1)],
-           "top": [verts[("r", rows, i)] for i in range(mt + 1)],
-           "left": [verts[("r", j, 0)] for j in range(rows + 1)],
-           "right": [verts[("r", j, mb if j <= band else mt)] for j in range(rows + 1)]}
-    return np.array(uv, dtype=float), faces, bnd
+            for col, n in enumerate(per_col):
+                low, high = prev_starts[col], starts[col]
+                if reduce_at[col] == j - 1:
+                    a, b, c, d = prev[low:low + 4]
+                    u, v = row[high:high + 2]
+                    # 两个三价点位于下方三个边与上方一个边之间的中线，五价点落在上缘两端。
+                    x0 = 0.5 * (uv[a][0] + uv[u][0])
+                    x1 = 0.5 * (uv[d][0] + uv[v][0])
+                    p, q = len(uv), len(uv) + 1
+                    uv.extend([((2 * x0 + x1) / 3, (j - .5) / rows),
+                               ((x0 + 2 * x1) / 3, (j - .5) / rows)])
+                    faces.extend([[a, b, p, u], [b, c, q, p], [c, d, v, q], [p, q, v, u]])
+                else:
+                    for i in range(n):
+                        faces.append([prev[low + i], prev[low + i + 1], row[high + i + 1], row[high + i]])
+        prev, prev_starts = row, starts
+    bnd["top"] = row
+    return np.asarray(uv), faces, bnd
 
 
 # --------------------------------------------------------------------------

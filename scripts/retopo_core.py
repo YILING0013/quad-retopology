@@ -1173,6 +1173,12 @@ def analyze(V, F, E=None, groups=None, gates=None, worst_n=15, return_fields=Fal
     # ---- regions
     if groups:
         regs = {}
+        # 区域边界可能切过一串相连极点；在整网标好簇大小，分区时保留整串的长度。
+        cluster_size = topo.pole.astype(int)
+        for cluster in rep["poles"]["clusters_size_ge2"]:
+            cluster_size[cluster] = len(cluster)
+        adjacent = np.asarray([(f1, f2) for _, f1, f2 in edge_ratio_vals], dtype=int).reshape(-1, 2)
+        vertex_edges = vertex_mean_edge(V, topo)
         for name, members in groups.items():
             members = np.asarray(members, dtype=int)
             if members.size == 0:
@@ -1180,18 +1186,23 @@ def analyze(V, F, E=None, groups=None, gates=None, worst_n=15, return_fields=Fal
             fmask, vmask = _region_face_mask(topo, members)
             qmask = fmask[np.array(quad_idx, dtype=int)] if len(quad_idx) else np.zeros(0, dtype=bool)
             omask = vmask[st["cur"]] if n_occ else np.zeros(0, dtype=bool)
+            local_quads = qsum(qmask) if qmask.any() else {"count": 0}
+            local_quads["regular"] = qsum(qmask & reg_mask)
             regs[name] = {
                 "verts": int(members.size),
                 "faces": int(fmask.sum()),
                 "triangles": int(((topo.face_arity == 3) & fmask).sum()),
                 "ngons": int(((topo.face_arity > 4) & fmask).sum()),
                 "poles": int((topo.pole & vmask).sum()),
-                "quads": qsum(qmask) if qmask.any() else {"count": 0},
+                "max_cluster_size": int(cluster_size[members].max()),
+                "quads": local_quads,
+                "area_ratio_p95": _pct(ratios[fmask[adjacent].any(axis=1)], 95),
                 "hf_residual_p95_deg": _pct(deg(ff["hf"][omask]), 95) if omask.any() else None,
+                "hf_residual_max_deg": float(deg(ff["hf"][omask]).max()) if omask.any() else None,
                 "dturn_p95_deg": _pct(deg(ff["dturn"][omask]), 95) if omask.any() else None,
                 "zigzag_ratio": float(ff["zig"][omask].mean()) if omask.any() else None,
                 "spacing_ratio_p95": _pct(ff["ratio"][omask], 95) if omask.any() else None,
-                "mean_edge": float(vertex_mean_edge(V, topo)[vmask].mean()),
+                "mean_edge": float(vertex_edges[vmask].mean()),
             }
         rep["regions"] = regs
 
@@ -1223,7 +1234,7 @@ def _is_number(x):
     return isinstance(x, (int, float, np.integer, np.floating)) and not isinstance(x, bool)
 
 
-def evaluate_gates(rep, gates=None, defaults=None):
+def evaluate_gates(rep, gates=None, defaults=None, only=False, *, base_gates=None):
     """按报告中的实测数值检查门槛。
 
     Args:
@@ -1231,13 +1242,18 @@ def evaluate_gates(rep, gates=None, defaults=None):
         gates: 显式门槛。键为报告路径，值为上限或 [比较符, 阈值]，
             比较符支持 <=、>=，阈值须为有限数。也可传 Python 二元组。
         defaults: 补充默认门槛，例如目标表面距离。
+        only: 为真时只判 gates（分区复审：未施工部分暂不判），不加默认门槛。
+        base_gates: 标准验收项。省略时用整模门槛，分区验收时传入对应区域的门槛。
 
     Returns:
         逐项结果。缺少样本时，默认项记为 n/a，显式项失败。
         已算出的非有限度量在两类门槛中均失败。
     """
-    g = dict(DEFAULT_GATES)
-    g.update(defaults or {})
+    if only and not gates:
+        raise ValueError("only=True needs explicit gates")
+    g = {} if only else dict(DEFAULT_GATES if base_gates is None else base_gates)
+    if not only:
+        g.update(defaults or {})
     explicit = set(gates or ())
     if gates:
         g.update(gates)
@@ -1279,7 +1295,12 @@ def report_markdown(rep, title="Retopology QA report"):
     qr = rep["quads"]["regular"]
     pl = rep["poles"]
     lines = [f"# {title}", ""]
-    lines.append(f"**Overall gates: {'PASS' if rep['passed'] else 'FAIL'}**")
+    scope = "Selected gates (partial review)" if rep.get("gate_scope") == "explicit" else "Overall gates"
+    if rep.get("gate_scope") == "region":
+        scope = f"Region review ({rep['review_region']})"
+    lines.append(f"**{scope}: {'PASS' if rep['passed'] else 'FAIL'}**")
+    if rep.get("gate_scope") == "region":
+        lines.append("The Gates table lists the checks used for this region. Whole-mesh statistics provide context.")
     lines.append("")
     lines.append("## Counts")
     lines.append(f"- verts {t['verts']}, edges {t['edges']}, faces {t['faces']} "
@@ -1306,15 +1327,77 @@ def report_markdown(rep, title="Retopology QA report"):
         for k, v in s.items():
             if isinstance(v, dict) and "p95" in v:
                 lines.append(f"- {k}: mean {v['mean']:.4f}, p95 {v['p95']:.4f}, max {v['max']:.4f}")
+        for label, part in (("control", s), ("subdivided", rep.get("surface_subd") or {})):
+            if "lost_clusters" not in part:
+                continue
+            lines.append(f"- target areas not reached ({label}): {part['lost_clusters']}")
+            for c in part.get("lost_cluster_list", [])[:10]:
+                peak = ", ".join(f"{x:.4g}" for x in c["peak"])
+                lines.append(f"  - at ({peak}): max {c['max_dist_rel_h']:.3f} h, "
+                             f"{c['vertex_count']} target vertices, area {c['area']:.4g}")
+    if rep.get("details"):
+        d = rep["details"]
+        lines.append("")
+        lines.append("## Surveyed details (whole mesh)" if rep.get("gate_scope") == "region" else "## Surveyed details")
+        lines.append(f"- checked {d['checked']}, lost {d['lost']}"
+                     + (f", lost after subdivision {d['subd_lost']}" if "subd_lost" in d else "")
+                     + f"; dropped on purpose {len(d['dropped'])}")
+        if d.get("survey_current") == 0:
+            lines.append("- **missing or mismatched target signature: re-run retopo_survey.py with the same "
+                         "--out and review the carried decisions**")
+        if d.get("pending_items"):
+            lines.append(f"- pending survey decisions in this review: {d['pending_in_scope']} "
+                         f"(whole survey: {d['pending_review']})")
+            for item in d["pending_items"]:
+                lines.append(f"  - {item['kind']}: {item['id']} {item['name']} ({item['region'] or 'unassigned'})")
+        pct = lambda x: "n/a" if x is None else f"{x:.0%}"  # noqa: E731
+        if d["items"]:
+            lines.append("")
+            stage = rep.get("object", {}).get("mesh_mode", "control")
+            lines.append("Depths are signed model units at the same deepest reference sample. "
+                         f"Kept % is p{d.get('retention_quantile', 25)} across all samples.")
+            lines.append("")
+            lines.append(f"| id | name | region | type / method | target depth | {stage} depth | subd depth | "
+                         f"kept ({stage}) | kept (subd) | needs | result |")
+            lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
+            for i in d["items"]:
+                res = "**LOST**" if i["lost"] or i.get("lost_subd") else "kept"
+                depths = [i.get(k) for k in ("reference_depth", "measured_depth", "measured_depth_subd")]
+                values = " | ".join("n/a" if v is None else f"{v:.4g}" for v in depths)
+                lines.append(f"| {i['id']} | {i['name']} | {i.get('region', '')} | {i['type']} "
+                             f"{i.get('measurement', '')} | {values} | "
+                             f"{pct(i['retention'])} | {pct(i.get('retention_subd'))} | {pct(i['min_retention'])} | {res} |")
+        for drop in d["dropped"]:
+            label = " ".join(x for x in (str(drop.get("id", "")), drop.get("name", "")) if x)
+            lines.append(f"- dropped {label}: {drop.get('reason') or '(no reason given)'}")
+        if "openings_missing" in d:
+            lines.append("")
+            lines.append(f"### Openings: {d['openings_missing']} missing, {d.get('openings_unexpected', 0)} unexpected")
+            for o in d.get("openings", []):
+                c = ", ".join(f"{x:.4g}" for x in o["centroid"])
+                state = (f"found (offset {o['offset']:.4g}, perimeter x{o['perimeter_ratio']:.2f})" if o["found"]
+                         else "**MISSING** (closed over or moved)")
+                lines.append(f"- {' '.join(x for x in (o['id'], o.get('name', '')) if x)} at ({c}), "
+                             f"perimeter {o['perimeter']:.4g}: {state}")
+            for drop in d.get("openings_dropped", []):
+                label = " ".join(x for x in (str(drop.get("id", "")), drop.get("name", "")) if x)
+                lines.append(f"- closed on purpose {label}: {drop.get('reason') or '(no reason given)'}")
+            for o in d.get("unexpected_opening_list", []):
+                lines.append(f"- **UNEXPECTED** opening at {o['centroid']}, {o['edge_count']} edges")
+            for chain in d.get("damaged_borders", []):
+                lines.append(f"- damaged boundary at {chain['centroid']}, {chain['edge_count']} edges")
     if rep.get("regions"):
         lines.append("")
         lines.append("## Regions")
-        lines.append("| region | faces | tris | poles | SJ min | wobble p95 | zig-zag | spacing p95 |")
-        lines.append("|---|---|---|---|---|---|---|---|")
+        lines.append("| region | faces | tris | poles | largest touching pole cluster | SJ min | wobble p95 | zig-zag | spacing p95 | fit p95 (h) |")
+        lines.append("|---|---|---|---|---|---|---|---|---|---|")
         for name, r in rep["regions"].items():
+            if rep.get("gate_scope") == "region" and name != rep["review_region"]:
+                continue
             q = r.get("quads", {})
-            lines.append(f"| {name} | {r['faces']} | {r['triangles']} | {r['poles']} | {f(q.get('sj_min'))} | "
-                         f"{f(r['hf_residual_p95_deg'])} | {f(r['zigzag_ratio'])} | {f(r['spacing_ratio_p95'])} |")
+            lines.append(f"| {name} | {r['faces']} | {r['triangles']} | {r['poles']} | {r.get('max_cluster_size', 'n/a')} | {f(q.get('sj_min'))} | "
+                         f"{f(r['hf_residual_p95_deg'])} | {f(r['zigzag_ratio'])} | {f(r['spacing_ratio_p95'])} | "
+                         f"{f(r.get('forward_vertices', {}).get('p95'))} |")
     lines.append("")
     lines.append("## Gates")
     lines.append("| gate | value | limit | result |")

@@ -75,15 +75,17 @@ def markdown(rep):
         L += [f"Marks written: {', '.join(rep['marked_groups'])}.", ""]
     if rep["groups"]:
         L += ["## Vertex-group loops and arcs", "",
-              "| group | expect | verts | ok | traced edges | problems / ends |", "|---|---|---|---|---|---|"]
+              "| group | expect | verts | connected | traced edges | world span X/Y/Z | problems / ends |",
+              "|---|---|---|---|---|---|---|"]
         for name, g in rep["groups"].items():
             tr = g.get("traces", [])
             ends = _fmt_ends(tr[0]["ends"]) if tr and tr[0]["ends"] else ""
             info = "; ".join(g["problems"]) or (f"ends: {ends}" if ends else "")
             if g.get("continues"):
                 info += " (selection continues past the group)"
+            span = ", ".join(f"{v:.4g}" for v in g.get("world_bounds", {}).get("span", ()))
             L.append(f"| {name} | {g['expect']} | {g['size']} | {'yes' if g['ok'] else 'NO'} | "
-                     f"{', '.join(str(t['edge_count']) for t in tr)} | {info} |")
+                     f"{', '.join(str(t['edge_count']) for t in tr)} | {span} | {info} |")
         L.append("")
     if rep["seeds"]:
         L += ["## Traced edge loops", "", "| seed | closed | edges | ends |", "|---|---|---|---|"]
@@ -160,6 +162,11 @@ def run(retopo, groups=None, arcs=None, seeds=None, rings=None, borders=False,
                                    "problems": [f"No positive group weights on the {mesh_mode} mesh"]}
         else:
             rep["groups"][name] = core.check_loop_set(topo, members, closed=name in loops)
+            # 只量指定的特征段。开放弧的原生选环可能继续走过腋下或绕到肢体背面。
+            positions = V[np.asarray(members, dtype=int)]
+            lower, upper = positions.min(axis=0), positions.max(axis=0)
+            rep["groups"][name]["world_bounds"] = {
+                "min": lower.tolist(), "max": upper.tolist(), "span": (upper - lower).tolist()}
 
     marks = []
     for a, b in seeds or []:

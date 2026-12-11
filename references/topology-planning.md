@@ -27,7 +27,9 @@
 - **先图后点**：先确定“哪些点相连”，再算“点在哪里”。不要先铺一堆局部四边面再随机连接、
   填洞和修补。
 
-## 2. 规划文档模板（写入 `plan.md`）
+## 2. 规划的结构化写法（写入任务书的“全局结构”与“极点与过渡预算”）
+
+任务书 `retopo_work/brief.md` 的写法见[任务书与区域复审](task-brief.md)。全局结构可用下面的 YAML 写法记录，便于逐项核对边数和极点：
 
 ```yaml
 target_edge: 1.0 cm            # 基础目标边长；细节区单独给值，渐变而非突变
@@ -59,10 +61,12 @@ protect: [ear helix silhouette, lip line]
    边数总和必须是偶数。奇数 → 改某条边界的边数，或把那条多余的边移到相邻面片。
 2. **四边面片**（边数 b, r, t, l 依次为下、右、上、左）：
    - b = t 且 l = r → 规则网格，无极点；
-   - 一对相等、另一对差为偶数 2k → 过渡面片，需要 k 个 3→1 单元（每个单元 2 个三价 +
-     2 个五价极点），过渡宽度至少 2 行；
+   - 一对相等、另一对差为偶数 2k → 选用 3→1 填法时会引入 k 个单元，每个单元在完整网格中可产生 2 个三价和 2 个五价点。先试把两侧同一族主线逐一对应、调节宽缓区的采样。有足够物理宽度再安排剩余的过渡；
    - 两对都不等 → 用一条内部曲线把面片拆成规则部分 + 过渡部分，或用 3/5 极点对改变环线走向；
    - 两个差都是奇数 → 必须有一条环线在面片内拐弯（环线重定向）。
+
+   这里和下面的规划工具只做边数算术：给出 24→16 就会算出四个 3→1，它不判断这里该不该减线。
+   是否在此改环数、放在哪里，先按 6.3 节决定（多数时候应把差额挪到宽缓面，或保持环数不变）。
 3. **N 边形区域**（3、5、6 边）：中心放一个价数 N 的极点，从中心向每条边引辐条，
    要求 第 i 边边数 = s(i−1) + s(i+1)（s 为辐条边数），解出的 s 必须是 ≥1 的整数。
 4. **极点预算**：对四边面网格，Σ_内部点 (4 − 价数) + Σ_边界点 (3 − 价数) = 4χ
@@ -95,10 +99,11 @@ qp.ngon_spokes([4, 4, 4])       # [2, 2, 2]
 ## 5. 拓扑优先的构建方法（QuadLayout）
 
 ### 5.1 在目标表面上得到特征线 / 主环线
-- 在目标上放 `LM_<名>` 空物体作为 landmark（新增对象，不改目标）；或读取用户在目标上选中的
-  边链坐标（只读）。
-- 用 `blender_io.surface_polyline(projector, control_points)` 在 landmark 之间生成贴合
-  表面的折线（反复“重采样 → 最近点投影 → 轻微平滑”）。
+先辨认源网中能保留的边带。其余部位在目标表面标出起点、转折、消隐处与经过的坡面，按顺序画成曲线。横截面能量尺寸；沿肢体等高取一圈，只适合定义肢围或接口。要围住前方的局部隆起，先取其上下内外四缘和纵横跨度，再设计前方的小环或上下弧。后方另按压缩褶线布带。用侧视检查前方特征的线有没有绕到背面。
+
+把曲线做成**相邻面片真正共用的边**。例如骨盆前方先沿腹股沟斜下到耻骨，穿过会阴后循臀下褶向外，再从褶的两侧向大腿内侧和髋外侧铺面。若把腹部、臀部、大腿分别建成带状网格，最后才闭合水平截口，边数即使相同也可能把前侧的纵线接到内侧。先在共享线上对齐有意义的点（如前中线、内侧转折、侧面峰位），按各段实际长度分配边数。多人并行也共用这一条曲线的点序与采样。
+
+狭窄细节先尝试移动已有的一列到峰谷、在坡面局部加一排，再量细分后的深度。若必须加列，画出这一列从哪里开始、在哪里重新并入；把两端安置在有空间分流的位置。完成后拉远看正常编辑尺度下的全区裸线，再近看局部。只围着某个检测点加环，往往会把一条连续肌沟拆成几个互不相接的斑块。
 
 ### 5.2 组装面片
 ```python
@@ -107,29 +112,32 @@ import bpy, numpy as np, blender_io as bio, quad_patch as qp
 
 proj = bio.SurfaceProjector(bio.get_mesh_object("Target"))
 L = qp.QuadLayout()
-for name in ["a", "b", "c", "d"]:                       # LM_a ... LM_d 是放在目标表面的空物体
+for name in ["a", "b", "c", "d", "e", "f"]:  # 从下到上三对角点；c-d 是峰或沟
     L.corner(name, bpy.data.objects["LM_" + name].matrix_world.translation)
 
-def curve(name, a, b, segments):
-    """贴着目标表面从角点 a 到 b 的边界曲线；segments 取自规划（两侧必须一致）。"""
-    pts = bio.surface_polyline(proj, [L.V[L.corners[a]], L.V[L.corners[b]]])
-    return L.curve(name, a, b, segments, points=pts[1:-1])
+def curve(a, b, segments, via=()):
+    """把法线同侧的表面标记依次连成面片边界，返回共享曲线名。"""
+    guides = [bpy.data.objects["LM_" + mark].matrix_world.translation for mark in via]
+    pts = bio.surface_polyline(proj, [L.V[L.corners[a]], *guides, L.V[L.corners[b]]])
+    L.curve(a + b, a, b, segments, points=pts[1:-1])
+    return a + b
 
-curve("ab", "a", "b", 12)      # 下
-curve("bc", "b", "c", 3)       # 右
-curve("dc", "d", "c", 8)       # 上（12 -> 8：两个分散的 3->1 单元）
-curve("ad", "a", "d", 3)       # 左
-L.patch("ab", "bc", "dc", "ad", name="TZ_cheek__mouth")   # 自动选择规则网格或过渡
+# 三条纵向轮廓均沿原模取样。中间的特征边供两侧共用，两坡允许用不同的面带宽度。
+lower = curve("a", "b", 10, via=["lower_mid"])
+ridge = curve("c", "d", 10, via=["ridge_inner", "ridge_mid", "ridge_outer"])
+upper = curve("e", "f", 10, via=["upper_mid"])
+L.patch(lower, curve("b", "d", 2), ridge, curve("a", "c", 2), name="slope_lower")
+L.patch(ridge, curve("d", "f", 3), upper, curve("c", "e", 3), name="slope_upper")
 # 3/5/6 边区域：L.ngon_patch(["s0", "s1", "s2"], name="RG_corner")
 for row in L.patch_log:
-    print(row)                                            # 写进 plan.md
+    print(row)                                            # 写进任务书的对应区域
 
 V, F = L.arrays()
 obj = bio.create_mesh_object("RETOPO", V, F)
+bio.set_vertex_group(obj, "FEATURE_ridge", L.curves[ridge])
 bio.recalc_normals(obj)
 ```
-然后 `retopo_optimize.run("RETOPO", "Target", project_first=True, label="build")`，
-再跑一次 `retopo_metrics`。边界曲线方向约定：每个面片的 下→右→上→左 从外侧看逆时针。
+这里的边数只为演示两侧如何共边。投影后在原表面检查中间特征线及其两侧间距，再把需要保护的实线放入 `FEATURE_*` 或 `LOCK` 后做区域优化。折返点必须精确保留时，将它设为共享角点，分段生成曲线。`surface_polyline` 会平滑中间采样，只固定两个端点。面对腋下、会阴等贴近的皮面，核对命中侧，再进行下一排铺面。
 
 ### 5.3 也可以手工/用 bmesh 构建
 Grid Fill、Bridge Edge Loops、逐面绘制都可以，前提是严格执行规划（边数、极点位置），
@@ -147,9 +155,11 @@ Grid Fill、Bridge Edge Loops、逐面绘制都可以，前提是严格执行规
 全四边可行性（第 3 节）、需要的极点及位置。条件不满足时改规划，不要靠移动顶点掩盖。
 
 ### 6.3 环线数调整的模式
-优先使用结构化的四边面过渡，并**分散**在过渡区内，而不是集中在一条线上：
+先问是否真的要改环数。依次考虑：移动区域边界、让环线在宽缓面改向或终止、整体改变一侧的密度。都不行时才用 3→1，并在任务书的预算表里写明位置和理由。隆起顶部、骨脊、褶线、剪影、肢干中段和主环上不放过渡单元。一个区域里的过渡单元超出预算时，回到规划，不要继续堆单元。
 
-分散式 3→1 单元（`quad_patch.transition_patch_uv` 自动放置，单元之间至少隔 2 个规则列）：
+需要改变环数时，优先使用结构化的四边面过渡，并**分散**在过渡区内，而不是集中在一条线上：
+
+分散式 3→1 单元（`quad_patch.transition_patch_uv` 在行列空间允许时将多个单元分置于不同排；紧凑面片仍要检查分流点距离和投影后的四边面形状）：
 ```
 B0 ───────────── B1        上：1 段
 │ ╲             ╱ │

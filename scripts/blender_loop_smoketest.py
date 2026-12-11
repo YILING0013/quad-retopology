@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import bmesh
 import bpy
+import numpy as np
 
 import blender_io as bio
 import retopo_loops
@@ -74,6 +75,10 @@ def check_loop_tools(out, chk):
     loop = control["groups"]["LOOP_mid"]
     chk(loop["ok"] and loop["size"] == 20 and all(t["closed"] and t["edge_count"] == 20 for t in loop["traces"]),
         "LOOP_mid is one selectable 20-edge control loop across Mirror")
+    bounds = loop["world_bounds"]
+    chk(np.allclose(bounds["min"], [-1, -1, 0.5]) and np.allclose(bounds["max"], [1, 1, 0.5])
+        and np.allclose(bounds["span"], [2, 2, 0]),
+        "the mirrored ring spans the full limb cross-section and has zero axial height")
     seed = loop["traces"][0]["seed"]
     traced = retopo_loops.run(half.name, seeds=[seed], rings=[seed])
     chk(traced["passed"] and traced["seeds"][0]["closed"] and traced["seeds"][0]["edge_count"] == 20

@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import quad_patch as qp  # noqa: E402
 import retopo_core as core  # noqa: E402
 import retopo_fair as fair  # noqa: E402
+import survey_core as sc  # noqa: E402
 
 FAILS = []
 
@@ -168,6 +169,28 @@ def test_layout():
     nhi = sum(1 for p in poles if (not p["boundary"] and p["valence"] == 5) or (p["boundary"] and p["valence"] == 4))
     check(n3 == 4 and nhi == 4 and len(poles) == 8, f"two 3->1 units = four 3-poles + four 5-poles (got {[(p['valence'], p['boundary']) for p in poles]})")
     check(rep["poles"]["max_cluster_size"] <= 4, "the two units' pole clusters stay separate")
+
+    # 紧凑的半数减线在旧方案里会连成一排 64 个极点；从实际网格价数和邻接验收。
+    uv, faces, sides = qp.transition_patch_uv(64, 32, 6)
+    patch = core.analyze(np.c_[uv[:, 0] * 32, uv[:, 1] * 6, np.zeros(len(uv))], faces)
+    poles = patch["poles"]["poles"]
+    three = [p["vertex"] for p in poles if p["valence"] == 3 and not p["boundary"]]
+    five = [p for p in poles if p["valence"] == 5 or (p["valence"] == 4 and p["boundary"])]
+    check(len(three) == len(five) == 32 and len(poles) == 64
+          and len(np.unique(uv[three, 1])) > 1 and patch["poles"]["max_cluster_size"] == 4,
+          "16 reductions occupy staggered rows, each with an isolated cluster of two 3- and two 5-poles")
+    for side, count, axis, fixed in (("bottom", 64, 0, 0), ("top", 32, 0, 1),
+                                      ("left", 6, 1, 0), ("right", 6, 1, 1)):
+        boundary = uv[sides[side]]
+        check(len(boundary) == count + 1 and np.allclose(boundary[:, axis], np.linspace(0, 1, count + 1))
+              and np.allclose(boundary[:, 1 - axis], fixed), f"{side} interface keeps ordered shared vertices")
+    topology = patch["topology"]
+    check(topology["quads"] == len(faces) and topology["boundary_loops"] == topology["components"] == 1
+          and topology["nonmanifold_edges"] == topology["orientation_inconsistent_edges"] == 0
+          and patch["quads"]["all"]["sj_min"] > 0.3, "staggered reductions form one consistently wound quad disk")
+    narrow, fs, _ = qp.transition_patch_uv(6, 4, 1)
+    check(len(fs) == 7 and qp.check_patch([6, 1, 4, 1])["ok"] and np.isfinite(narrow).all(),
+          "one necessary reduction still fits a single row")
 
     print("[6] parity / feasibility diagnosis")
     check(not qp.check_patch([3, 2, 2, 2])["ok"], "odd boundary total rejected")
@@ -440,6 +463,365 @@ def test_region_gates():
             check(False, f"invalid gate {spec!r} must be rejected even if the measurement is missing")
 
 
+def _grid(n, size, fn):
+    xs = np.linspace(-size / 2, size / 2, n + 1)
+    X, Y = np.meshgrid(xs, xs)
+    V = np.c_[X.ravel(), Y.ravel(), fn(X, Y).ravel()]
+    idx = lambda i, j: i * (n + 1) + j
+    return V, [[idx(i, j), idx(i, j + 1), idx(i + 1, j + 1), idx(i + 1, j)] for i in range(n) for j in range(n)]
+
+
+def _icosphere(sub):
+    t = (1 + 5 ** 0.5) / 2
+    V = [np.array(v, float) / np.linalg.norm(v) for v in
+         [(-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0), (0, -1, t), (0, 1, t), (0, -1, -t), (0, 1, -t),
+          (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1)]]
+    F = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6),
+         (7, 1, 8), (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11), (6, 2, 10),
+         (8, 6, 7), (9, 8, 1)]
+    for _ in range(sub):
+        cache, nf = {}, []
+
+        def mid(a, b):
+            key = (min(a, b), max(a, b))
+            if key not in cache:
+                m = V[a] + V[b]
+                V.append(m / np.linalg.norm(m))
+                cache[key] = len(V) - 1
+            return cache[key]
+        for a, b, c in F:
+            ab, bc, ca = mid(a, b), mid(b, c), mid(c, a)
+            nf += [(a, ab, ca), (b, bc, ab), (c, ca, bc), (ab, bc, ca)]
+        F = nf
+    return np.array(V), [list(f) for f in F]
+
+
+def test_survey():
+    print("[12] target survey: details, edge length, protrusions, lost areas and detail preservation")
+
+    # 平面上一个高斯凹坑（直径约 0.09）和一条直骨脊（宽约 0.043）。
+    def surface(X, Y):
+        pit = -0.03 * np.exp(-((X - 0.2) ** 2 + (Y - 0.1) ** 2) / (2 * 0.025 ** 2))
+        ridge = 0.02 * np.exp(-((Y + 0.2) ** 2) / (2 * 0.02 ** 2)) * (np.abs(X) < 0.3)
+        return pit + ridge
+    V, F = _grid(80, 1.0, surface)
+    rep, fields = sc.survey(V, F, scale=0.15, min_depth=0.005, tolerance=0.001, up=2)
+    by_type = {d["type"]: d for d in rep["details"]}
+    pit, ridge = by_type.get("pit"), by_type.get("ridge")
+    check(len(rep["details"]) == 2 and pit is not None and ridge is not None,
+          f"a pit and a ridge are found on the plane: {[d['type'] for d in rep['details']]}")
+    if pit and ridge:
+        check(math.dist(pit["peak"][:2], (0.2, 0.1)) < 0.02 and pit["depth"] < -0.02 and 0.06 < pit["width"] < 0.12,
+              f"pit at its centre, depth {pit['depth']:.4f}, width {pit['width']:.3f} (true about 0.09)")
+        check(abs(ridge["peak"][1] + 0.2) < 0.02 and 0.03 < ridge["width"] < 0.065 and ridge["length"] > 0.4
+              and abs(ridge["axis"][0]) > 0.95,
+              f"ridge along x, width {ridge['width']:.3f} (true about 0.043), length {ridge['length']:.2f}")
+        check(math.isclose(pit["edge_hint"], pit["width"] / 3) and math.isclose(ridge["edge_hint"], ridge["width"] / 4)
+              and len(pit["points"]) >= 3 and not pit["protrusion"] and not pit["near_boundary"],
+              "edge hints follow the detail width; core points are kept for the preservation check")
+    check([d["id"] for d in rep["details"]] == ["D01", "D02"] and all(d["keep"] for d in rep["details"]),
+          "details are numbered and kept by default")
+
+    # 曲率边长：球面 κ = 1/r，弦高公式 L = sqrt(8 ε r)。
+    U, SF = _icosphere(4)
+    L, kmax = sc.curvature_edge_length(U * 0.5, np.asarray(SF), 0.001)
+    check(abs(np.median(kmax) - 2.0) < 0.02 and abs(np.median(L) - math.sqrt(8 * 0.001 * 0.5)) < 1e-3,
+          f"sphere r=0.5: k_max {np.median(kmax):.4f} (2), edge {np.median(L):.4f} ({math.sqrt(0.004):.4f})")
+
+    # 弯曲的骨脊（约 2.5 条边宽，网格分辨得出）：宽度按到边缘的测地距离算，不被弧的弦高撑大；面片朝向反了也给同样的结果。
+    U, SF = _icosphere(5)
+    ridge_mask = U[:, 0] < -0.3
+    rad = 0.5 - 0.02 * np.exp(-(np.arccos(np.clip(U[:, 0], -1, 1)) / 0.06) ** 2) \
+        + 0.012 * np.exp(-(np.abs(U[:, 2]) / 0.045) ** 2) * ridge_mask
+    results = []
+    for faces in (SF, [f[::-1] for f in SF]):
+        r2, _ = sc.survey(U * rad[:, None], faces, scale=0.1, min_depth=0.004, tolerance=0.001, up=2)
+        results.append(r2)
+    kinds = [[(d["type"], round(d["depth"], 5)) for d in r2["details"]] for r2 in results]
+    arc = next((d for d in results[0]["details"] if d["type"] == "ridge"), None)
+    check(kinds[0] == kinds[1] and results[1]["params"]["normals_flipped"] and arc is not None
+          and 0.02 < arc["width"] < 0.04 and arc["length"] > 1.0,
+          f"curved ridge width {arc and round(arc['width'], 3)} (true about 0.03); inward faces give the same signs")
+
+    # 细圆环整体高于基面，法线互相抵消：标为突出形体（手指、耳朵一类），排在表面细节之后。
+    nu, nv = 160, 12
+    TV = np.array([((1 + 0.04 * math.cos(2 * math.pi * j / nv)) * math.cos(2 * math.pi * i / nu),
+                    (1 + 0.04 * math.cos(2 * math.pi * j / nv)) * math.sin(2 * math.pi * i / nu),
+                    0.04 * math.sin(2 * math.pi * j / nv)) for j in range(nv) for i in range(nu)])
+    TF = [[(j % nv) * nu + i % nu, (j % nv) * nu + (i + 1) % nu, ((j + 1) % nv) * nu + (i + 1) % nu,
+           ((j + 1) % nv) * nu + i % nu] for j in range(nv) for i in range(nu)]
+    r3, _ = sc.survey(TV, TF, scale=0.4, min_depth=0.005, tolerance=0.001, up=2)
+    check(len(r3["details"]) == 1 and r3["details"][0]["protrusion"] and r3["details"][0]["normal_coherence"] < 0.1,
+          "a thin tube is flagged as a protrusion")
+
+    # 强凹坑外的反号浅环是滤波光环，排在真细节之后。
+    pitted = U * (0.5 - 0.035 * np.exp(-(np.arccos(np.clip(U[:, 0], -1, 1)) / 0.1) ** 2))[:, None]
+    r5, _ = sc.survey(pitted, SF, scale=0.25, up=2)
+    first, rest = r5["details"][0], r5["details"][1:]
+    check(first["type"] == "pit" and not first["halo"] and rest and all(d["halo"] for d in rest),
+          f"the ring around a strong pit is flagged as a halo: {[(d['type'], d['halo']) for d in r5['details']]}")
+
+    # 开口圆柱：中段无起伏；口沿附近的伪起伏被标出。
+    n, m = 64, 80
+    ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    CV = np.array([(0.1 * math.cos(a), 0.1 * math.sin(a), z) for z in np.linspace(0, 1, m) for a in ang])
+    CF = [[i * n + j, i * n + (j + 1) % n, (i + 1) * n + (j + 1) % n, (i + 1) * n + j] for i in range(m - 1) for j in range(n)]
+    r4, f4 = sc.survey(CV, CF, scale=0.1, min_depth=0.002, tolerance=0.001, up=2)
+    middle = (CV[:, 2] > 0.2) & (CV[:, 2] < 0.8)
+    check(np.abs(f4["height"][middle]).max() < 0.002 and all(d["near_boundary"] for d in r4["details"]),
+          f"a cylinder is base surface; rim artefacts are flagged ({len(r4['details'])})")
+
+    # 平面重拓扑把凹坑和骨脊都抹平：两处都报告为丢失区块，细节保留比约为 1。
+    T = sc.triangulate(F)
+    flat = np.abs(V[:, 2])
+    clusters, count = sc.lost_clusters(V, T, flat, threshold=0.005, report_above=0.01)
+    peaks = [c["peak"][:2] for c in clusters]
+    check(count == 2 and any(math.dist(p, (0.2, 0.1)) < 0.02 for p in peaks) and any(abs(p[1] + 0.2) < 0.02 for p in peaks),
+          f"bridged pit and cut ridge are found as lost areas: {np.round(peaks, 3).tolist()}")
+    check(sc.lost_clusters(V, T, np.zeros(len(V)), 0.005, 0.01)[1] == 0, "a mesh that follows the target loses nothing")
+    # 疏密无关：同一张网格左半粗、右半密，两侧相同的凸起测得相近的高度；平面加密后预估面数不变。
+    def two_bumps(X, Y):
+        return sum(0.02 * np.exp(-((X - cx) ** 2 + Y ** 2) / (2 * 0.03 ** 2)) for cx in (-0.25, 0.25))
+    xs = np.concatenate([np.arange(-0.5, 0.0, 0.02), np.arange(0.0, 0.5 + 1e-9, 0.007)])
+    ys = np.arange(-0.4, 0.4 + 1e-9, 0.01)
+    GX, GY = np.meshgrid(xs, ys)
+    GV = np.c_[GX.ravel(), GY.ravel(), two_bumps(GX, GY).ravel()]
+    nx = len(xs)
+    GF = [[j * nx + i, j * nx + i + 1, (j + 1) * nx + i + 1, (j + 1) * nx + i] for j in range(len(ys) - 1) for i in range(nx - 1)]
+    rb, _ = sc.survey(GV, GF, scale=0.2, min_depth=0.005, tolerance=0.001, up=2)
+    depths = sorted((d["peak"][0] > 0, d["depth"]) for d in rb["details"] if d["type"] == "bump")
+    check(len(depths) == 2 and abs(depths[0][1] / depths[1][1] - 1) < 0.15,
+          f"the same bump on coarse and dense halves: {[round(d, 4) for _, d in depths]}")
+    est = [sc.survey(*_grid(n, 1.0, lambda X, Y: 0 * X), scale=0.2, min_depth=0.005, tolerance=0.001, up=2)[0]
+           ["density"]["estimated_quads"] for n in (20, 60)]
+    check(abs(est[0] - est[1]) < 1e-6 * est[0], f"a flat plane needs the same quads at any resolution: {est}")
+
+    far, _ = sc.survey(GV + 10000, GF, scale=0.2, min_depth=0.005, tolerance=0.001, up=2)
+    far_depths = sorted(d["depth"] for d in far["details"] if d["type"] == "bump")
+    check(np.allclose(far_depths, sorted(d for _, d in depths), atol=1e-8),
+          "both bumps retain their depth after a translation of 10000 on every axis")
+    coarse_ball, coarse_faces = _icosphere(2)
+    budgets = [sc.survey(coarse_ball * 0.5, coarse_faces, tolerance=tol)[0]["density"] for tol in (0.0005, 0.000005)]
+    check(budgets[1]["estimated_quads"] > 90 * budgets[0]["estimated_quads"]
+          and budgets[0]["source_limited"]["floor_exceeds_max"]
+          and budgets[1]["source_limited"]["area_above_tolerance"] > 0,
+          "a 100x tighter tolerance increases the chord budget even when the source-spacing limit conflicts")
+
+    # 开放面按自身绕序定内外：凹坑仍是凹坑；同一模型里朝内的闭合球只翻它自己。
+    sheet_V, sheet_F = _grid(60, 1.0, lambda X, Y: -0.03 * np.exp(-(X ** 2 + Y ** 2) / (2 * 0.05 ** 2)))
+    ball_V, ball_F = _icosphere(2)
+    mixed_V = np.vstack([sheet_V, ball_V * 0.2 + [0, 0, -2]])
+    mixed_F = sheet_F + [[i + len(sheet_V) for i in f[::-1]] for f in ball_F]
+    flip = sc.orientation_flip(mixed_V, sc.triangulate(mixed_F))
+    rs, _ = sc.survey(sheet_V, sheet_F, scale=0.3, min_depth=0.005, up=2)
+    check(rs["details"] and rs["details"][0]["type"] == "pit" and (flip[:len(sheet_V)] == 1).all()
+          and (flip[len(sheet_V):] == -1).all(),
+          "an open sheet keeps its winding; only the inward closed component is flipped")
+
+    # 非流形交界的零法线可能落在簇外一圈；留下其余可用边缘点，并保留该条目供验收。
+    patch_v, patch_f = _grid(8, 1.0, lambda x, y: 0 * x)
+    patch_t, patch_e = sc.triangulate(patch_f), sc.polygon_edges(patch_f)
+    patch_n = sc.vertex_normals(patch_v, patch_t)
+    inside = np.max(np.abs(patch_v[:, :2]), axis=1) <= 0.13
+    border_edges = patch_e[inside[patch_e[:, 0]] ^ inside[patch_e[:, 1]]]
+    cancelled = next(i for i in border_edges.ravel() if not inside[i])
+    patch_n[cancelled] = 0
+    raw = sc.detail_clusters(patch_v, patch_t, patch_e, 0.02 * inside, 0.01, normals=patch_n)[0]
+    detail = sc._detail_samples(raw, "fixture")
+    check(raw["rim_samples_without_direction"] == 1 and len(detail["rim_points"]) > 1
+          and patch_v[cancelled].tolist() not in raw["rim_points"]
+          and (np.linalg.norm(detail["rim_normals"], axis=1) > 0.99).all(),
+          "an automatic rim with one cancelled normal stays loadable and retains the other anchors")
+
+    # 固定剖面的成品深度：抹平为零，复制为一。
+    if pit and ridge:
+        P = sc._detail_samples(pit, "pit")
+        R = sc._detail_samples(ridge, "ridge")
+        for d in (P, R):
+            d.update(reference_depths=d["heights"], measurement="cross_section")
+        flat_pit = sc.detail_retention([P], [np.zeros_like(P["heights"])])[0]
+        kept_pit = sc.detail_retention([P], [P["heights"]])[0]
+        missing = sc.detail_retention([P], [np.full(len(P["points"]), np.nan)])[0]
+        part = R["heights"].copy()
+        part[: len(part) * 3 // 10] = 0
+        partial = sc.detail_retention([R], [part])[0]
+        check(flat_pit["lost"] and abs(flat_pit["retention"]) < 1e-9 and not kept_pit["lost"]
+              and abs(kept_pit["retention"] - 1) < 1e-9 and missing["lost"] and partial["lost"],
+              f"retention: flattened {flat_pit['retention']:.2f}, kept {kept_pit['retention']:.2f}, "
+              f"not found lost, ridge flattened over 30 % lost ({partial['retention']:.2f})")
+        strict = sc.detail_retention([dict(P, min_retention=0.9)], [0.8 * P["heights"]])[0]
+        check(strict["lost"] and not sc.detail_retention([P], [0.8 * P["heights"]])[0]["lost"],
+              "an entry may ask for more than the default half of its depth")
+
+    # 开口：目标上挖掉 2x2 面；成品缺这个洞时判丢失。
+    hole_V, hole_F = _grid(40, 1.0, lambda X, Y: 0 * X)
+    centre = lambda f: hole_V[f].mean(0)  # noqa: E731
+    holed = [f for f in hole_F if not (0.25 < centre(f)[0] < 0.30 and 0.25 < centre(f)[1] < 0.30)]
+    loops = sc.boundary_loops(hole_V, sc.triangulate(holed))
+    small = next((o for o in loops if o["perimeter"] < 0.5), None)
+    check(len(loops) == 2 and small is not None and math.isclose(small["perimeter"], 0.2, rel_tol=1e-6)
+          and math.dist(small["centroid"][:2], (0.275, 0.275)) < 1e-6,
+          f"target openings: outer border and the hole ({[round(o['perimeter'], 3) for o in loops]})")
+    coarse_V, coarse_F = _grid(20, 1.0, lambda X, Y: 0 * X)
+    with_hole = [f for f in coarse_F if not (0.25 < coarse_V[f].mean(0)[0] < 0.30 and 0.25 < coarse_V[f].mean(0)[1] < 0.30)]
+    openings = [dict(o, id=f"O{i + 1:02d}") for i, o in enumerate(loops)]
+    found = sc.match_openings(openings, sc.boundary_loops(coarse_V, sc.triangulate(with_hole)))
+    closed = sc.match_openings(openings, sc.boundary_loops(coarse_V, sc.triangulate(coarse_F)))
+    check(all(o["found"] for o in found) and [o["found"] for o in closed] == [True, False],
+          "a coarser mesh with the hole keeps it; one that closes it over misses it")
+    # 原有大口与计划新增的小口几乎同心，先读大口也应给小口留下唯一合适的成品边界。
+    adjacent = [{"id": "original", "centroid": [0, 0, 0], "perimeter": 8},
+                {"id": "planned", "centroid": [0, 0, .02], "perimeter": 4}]
+    actual = [{"closed": True, "centroid": [0, 0, -.03], "perimeter": 8.1},
+              {"closed": True, "centroid": [0, 0, .019], "perimeter": 4}]
+    for order in (adjacent, adjacent[::-1]):
+        pairs = sc.match_openings(order, actual)
+        check({p["id"]: p["matched_index"] for p in pairs} == {"original": 0, "planned": 1},
+              "a nearby planned opening and the existing opening match in either inventory order")
+    # 三个接口各有两个可行候选，第三个必须经由第一个已占用的候选重新分配才能全部配对。
+    three = [{"id": str(i), "centroid": [x, 0, 0], "perimeter": 5} for i, x in enumerate((-.25, .4, .5))]
+    rims = [{"closed": True, "centroid": [x, 0, 0], "perimeter": 5} for x in (0., -1., 1.)]
+    check({p["matched_index"] for p in sc.match_openings(three, rims)} == {0, 1, 2},
+          "previous assignments can move to their other valid border when all immediate candidates are taken")
+    # 两个三角盘若只在一点相接，边界分叉；绕序冲突也不应将一个完整盘拆成伪开口。
+    touching = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]], float)
+    cracked = sc.boundary_loops(touching, np.array([[0, 1, 2], [0, 3, 4]]))
+    square_border = sc.boundary_loops(coarse_V, sc.triangulate([f[::-1] if i % 2 else f
+                                                               for i, f in enumerate(coarse_F)]))
+    check(len(cracked) == 1 and not cracked[0]["closed"] and cracked[0]["edge_count"] == 6
+          and len(square_border) == 1 and square_border[0]["closed"],
+          "branched boundaries are damage; inconsistent winding does not invent open chains")
+    check(not sc.match_openings([openings[0]], [dict(loops[0], closed=False)])[0]["found"],
+          "a damaged chain cannot stand in for a closed opening with the same perimeter and centre")
+
+    # 测绘 JSON：放弃项带理由列出；手动补录项可只给法线和深度；缺法线的条目报错。
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "survey.json")
+        for old in ({"details": [], "target_signature": "unchanged"},
+                    {"details": [], "openings": []}, {"survey_version": sc.SURVEY_VERSION, "details": []}):
+            try:
+                sc.load_details(path, data=old)
+            except ValueError as err:
+                check("re-run" in str(err), "legacy or incomplete inventories require a new survey")
+            else:
+                check(False, "a missing inventory must not count as zero openings")
+        manual = {"id": "M01", "name": "scar", "points": [[0.0, 0.3, 0.0]], "depth": -0.004, "normal": [0, 0, 1]}
+        items = [dict(pit, name="navel"), dict(ridge, keep=False, reason="baked to normal map"), manual]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"survey_version": sc.SURVEY_VERSION, "details": items,
+                       "openings": [dict(openings[1], keep=False, reason="closed on purpose")]}, fh)
+        src = sc.load_details(path)
+        check([d["name"] for d in src["kept"]] == ["navel", "scar"] and src["kept"][1]["heights"].tolist() == [-0.004]
+              and src["dropped"] == [{"id": ridge["id"], "name": "", "reason": "baked to normal map"}]
+              and not src["openings"] and src["openings_dropped"][0]["reason"] == "closed on purpose",
+              "survey JSON splits kept and dropped details and openings; a hand-added detail needs only a normal")
+        for bad, why in (({"id": "D09", "depth": -0.01}, "points"),
+                         ({"id": "D09", "depth": -0.01, "points": [[0, 0, 0]]}, "normal")):
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"survey_version": sc.SURVEY_VERSION, "details": [bad], "openings": []}, fh)
+            try:
+                sc.load_details(path)
+            except ValueError as err:
+                check("D09" in str(err) and why in str(err), f"a detail without {why} is rejected by id")
+            else:
+                check(False, f"a detail without {why} must be rejected")
+
+    # 重跑测绘：名字、取舍、区域按位置继承；手动补录项保留；对不上的旧决定列出。
+    old = json.loads(json.dumps(rep))
+    old["target_signature"] = "same surface"
+    for d in old["details"]:
+        d.update(name="navel" if d["type"] == "pit" else "rib", region="RG_torso")
+        if d["type"] == "ridge":
+            d.update(keep=False, reason="baked")
+    old["details"].append(dict(manual))
+    old["details"].append({"id": "D07", "type": "bump", "sign": 1, "peak": [-0.4, 0.4, 0.0], "width": 0.05,
+                           "score": 1.0, "name": "gone", "keep": True})
+    again, _ = sc.survey(V, F, scale=0.15, min_depth=0.005, tolerance=0.001, up=2)
+    again["target_signature"] = old["target_signature"]
+    sc.merge_survey(old, again)
+    names = {d["id"]: (d.get("name"), d.get("keep"), d.get("region")) for d in again["details"]}
+    summary = again["merged_from_previous"]["details"]
+    check(names.get(pit["id"]) == ("navel", True, "RG_torso") and names.get(ridge["id"]) == ("rib", False, "RG_torso")
+          and "M01" in names and summary["previous_unmatched"][0]["id"] == "D07" and summary["matched"] == 2
+          and any(pit["id"] in b["details"] for b in again["bands"]),
+          f"a re-run keeps names and decisions: {names}, unmatched {[u['id'] for u in summary['previous_unmatched']]}")
+
+    old["details"][0]["min_retention"] = 0.83
+    old["details"][-2].pop("id")                    # 不带编号的合法手工样点
+    hidden = dict(rep, details=[], target_signature=old["target_signature"])
+    sc.merge_survey(old, hidden)
+    hidden_again = dict(rep, details=[], target_signature=old["target_signature"])
+    sc.merge_survey(hidden, hidden_again)
+    restored = json.loads(json.dumps(rep))
+    restored["target_signature"] = old["target_signature"]
+    sc.merge_survey(hidden_again, restored)
+    restored_first = next(d for d in restored["details"] if d.get("name") == old["details"][0]["name"])
+    check(restored_first["id"] == old["details"][0]["id"] and restored_first["min_retention"] == 0.83
+          and restored_first["region"] == "RG_torso" and all(d.get("id") for d in restored["details"]),
+          "unmatched decisions survive two re-runs and hand-added items receive stable ids")
+
+    # 三个边界几乎同心；旧破链及周长相差十倍的旧接口都比正确的旧环更靠近新中心。
+    opening = {"id": "O10", "edge_count": 12, "closed": True, "perimeter": 1.0, "centroid": [0, 0, 0]}
+    ambiguous = dict(old, details=[], openings=[
+        dict(opening, id="O01", closed=False, name="broken", keep=False),
+        dict(opening, id="O02", perimeter=0.1, name="small", keep=False),
+        dict(opening, id="O03", centroid=[0.01, 0, 0], name="intended", keep=True),
+    ])
+    for _ in range(2):
+        fresh = dict(rep, details=[], openings=[dict(opening)], target_signature=old["target_signature"])
+        sc.merge_survey(ambiguous, fresh)
+        ambiguous = fresh
+    saved = {o["id"]: o for o in fresh["merged_from_previous"]["openings"]["previous_unmatched"]}
+    check(fresh["openings"][0]["id"] == "O03" and fresh["openings"][0]["keep"]
+          and set(saved) == {"O01", "O02"} and saved["O01"]["closed"] is False,
+          "a damaged chain and a concentric wrong-size opening cannot donate decisions to a valid opening on later runs")
+
+    old["target_frame"] = np.eye(4).tolist()
+    old["target_local_signature"] = "same evaluated local shape"
+    matrix = [[0,-1,0,2],[1,0,0,5],[0,0,1,7],[0,0,0,1]]
+    moved = dict(rep, details=[], openings=[], target_signature="moved", target_frame=matrix,
+                 target_local_signature=old["target_local_signature"])
+    sc.merge_survey(old, moved)
+    scar = next(d for d in moved["details"] if d.get("name") == "scar")
+    check(np.allclose(scar["points"], [[1.7, 5, 7]]) and np.allclose(scar["normal"], [0, 0, 1]),
+          "manual world-space samples follow a verified rigid change of object frame")
+    reshaped = dict(moved, details=[], openings=[], target_signature="changed", target_local_signature="deformed")
+    sc.merge_survey(moved, reshaped)
+    check(not reshaped["details"] and any(d.get("manual") and d.get("name") == "scar"
+          for d in reshaped["merged_from_previous"]["details"]["previous_unmatched"]),
+          "manual samples from changed geometry stay available for review without becoming current samples")
+
+    # 报告与默认门槛：细节丢失、开口被封、测绘过期都判失败，并在 Markdown 中标出。
+    square = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    base = core.analyze(square, [[0, 1, 2, 3]])
+    base["surface"] = {"backward": {"mean": 0.1, "p95": 0.2, "max": 0.3}, "lost_clusters": 1,
+                       "lost_cluster_list": [{"peak": [0.2, 0.1, -0.03], "max_dist_rel_h": 0.6, "vertex_count": 9, "area": 0.002}]}
+    base["details"] = {"checked": 1, "lost": 0, "subd_lost": 1, "survey_current": 0, "retention_quantile": 25,
+                       "dropped": [{"id": "D02", "name": "", "reason": "filter halo"}],
+                       "items": [{"id": "D01", "name": "navel", "region": "RG_torso", "type": "pit", "depth": -0.03,
+                                  "reference_depth": -0.025, "measured_depth": -0.022, "measured_depth_subd": -0.008,
+                                  "measurement": "cross_section", "retention": 0.88, "retention_subd": 0.32, "min_retention": 0.5,
+                                  "lost": False, "lost_subd": True}],
+                       "regions": {"RG_torso": {"checked": 1, "lost": 0, "subd_lost": 1}},
+                       "openings": [{"id": "O02", "name": "mouth", "centroid": [0, 0, 1], "perimeter": 0.2,
+                                     "found": False, "offset": None, "perimeter_ratio": None}],
+                       "openings_missing": 1, "openings_dropped": []}
+    detail_gates = {"details.lost": 0, "details.subd_lost": 0, "details.openings_missing": 0,
+                    "details.survey_current": [">=", 1], "surface.lost_clusters": 0}
+    gates = core.evaluate_gates(base, defaults=detail_gates)
+    failing = sorted(g["gate"] for g in gates if g["pass"] is False)
+    md = core.report_markdown(dict(base, gates=gates, passed=False))
+    check(failing == ["details.openings_missing", "details.subd_lost", "details.survey_current", "surface.lost_clusters"]
+          and "**LOST**" in md and "navel" in md and "32%" in md and "**MISSING**" in md
+          and "missing or mismatched target signature" in md and "not reached" in md and "- dropped D02: filter halo" in md
+          and "-0.025 | -0.022 | -0.008" in md and "cross_section" in md,
+          f"lost details, closed openings and a stale survey fail the default gates: {failing}")
+    only = core.evaluate_gates(base, {"details.regions.RG_torso.lost": 0}, defaults=detail_gates, only=True)
+    check([(g["gate"], g["pass"]) for g in only] == [("details.regions.RG_torso.lost", True)],
+          "an explicit diagnostic judges only the gates it lists")
+
+
 if __name__ == "__main__":
     test_regular_torus()
     test_optimizer()
@@ -448,6 +830,7 @@ if __name__ == "__main__":
     test_layout()
     test_loops()
     test_region_gates()
+    test_survey()
     print()
     if FAILS:
         print(f"{len(FAILS)} check(s) FAILED")
