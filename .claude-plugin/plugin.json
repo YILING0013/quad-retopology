@@ -1,0 +1,10 @@
+{
+  "name": "quad-retopology",
+  "description": "Blender 四边面重拓扑与布线技能：在已有目标模型上规划循环边、极点与疏密，并验收回路、贴合与线框。只做拓扑与布线，不从零建模。Quad retopology and edge-flow skill for Blender.",
+  "author": {
+    "name": "YILING0013"
+  },
+  "homepage": "https://github.com/YILING0013/quad-retopology",
+  "repository": "https://github.com/YILING0013/quad-retopology",
+  "keywords": ["blender", "retopology", "topology", "edge-flow", "quad-mesh"]
+}

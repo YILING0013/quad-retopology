@@ -63,7 +63,7 @@ description: 在 Blender 中按目标形体设计、重拓扑或修整四边面�
 
 ## 脚本
 
-脚本在本技能的 `scripts/` 目录。
+脚本在本技能的 `scripts/` 目录。下文的 `<skill>` 指本技能目录，即 SKILL.md 所在的目录：Claude Code 中为 `${CLAUDE_SKILL_DIR}`，Codex 中通常为 `~/.codex/skills/quad-retopology`。
 
 - **后台运行**：`blender -b <工作副本>.blend --python-exit-code 1 --python <skill>/scripts/<脚本> -- <参数>`。`--python-exit-code 1` 使未捕获的执行错误返回非零退出码。需要把结果保存到工作副本的步骤加 `--save`。
 - **实时会话**：先 `sys.path.insert(0, r"<skill>/scripts")`，再调用脚本的 `run()`。
