@@ -28,7 +28,7 @@ description: 在 Blender 中按目标形体设计、重拓扑或修整四边面�
 
 ## 脚本
 
-脚本在本技能的 `scripts/` 目录。后台命令使用 `blender -b <工作副本>.blend --python-exit-code 1 --python <skill>/scripts/<脚本> -- <参数>`，使未捕获的执行错误返回非零退出码。需要保存到工作副本的步骤加 `--save`。实时会话里先 `sys.path.insert(0, r"<skill>/scripts")`，再调用脚本的 `run()`。找不到 Blender 可执行文件时先问用户路径，不要猜。`retopo_loops.py` 与 `retopo_metrics.py` 默认都检查 `control` 阶段（基础网格加视口启用的镜像，不含细分等其他修改器），要看完整视口结果时加 `--mesh-mode evaluated`。首次使用可运行 `python scripts/selftest.py` 和 `blender -b --factory-startup --python-exit-code 1 --python scripts/blender_smoketest.py -- --out <目录>`。
+脚本在本技能的 `scripts/` 目录。下文的 `<skill>` 指本技能目录，即 SKILL.md 所在的目录：Claude Code 中为 `${CLAUDE_SKILL_DIR}`，Codex 中通常为 `~/.codex/skills/quad-retopology`。后台命令使用 `blender -b <工作副本>.blend --python-exit-code 1 --python <skill>/scripts/<脚本> -- <参数>`，使未捕获的执行错误返回非零退出码。需要保存到工作副本的步骤加 `--save`。实时会话里先 `sys.path.insert(0, r"<skill>/scripts")`，再调用脚本的 `run()`。找不到 Blender 可执行文件时先问用户路径，不要猜。`retopo_loops.py` 与 `retopo_metrics.py` 默认都检查 `control` 阶段（基础网格加视口启用的镜像，不含细分等其他修改器），要看完整视口结果时加 `--mesh-mode evaluated`。首次使用可运行 `python scripts/selftest.py` 和 `blender -b --factory-startup --python-exit-code 1 --python scripts/blender_smoketest.py -- --out <目录>`。
 
 | 脚本 | 作用 |
 |---|---|

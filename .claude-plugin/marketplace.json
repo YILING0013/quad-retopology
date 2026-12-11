@@ -1,0 +1,14 @@
+{
+  "name": "quad-retopology",
+  "owner": {
+    "name": "YILING0013"
+  },
+  "description": "quad-retopology 技能的 Claude Code 插件市场：仓库根目录即插件，SKILL.md 作为单个技能加载。",
+  "plugins": [
+    {
+      "name": "quad-retopology",
+      "source": "./",
+      "description": "Blender 四边面重拓扑与布线技能：在已有目标模型上规划循环边、极点与疏密，并验收回路、贴合与线框。只做拓扑与布线，不从零建模。"
+    }
+  ]
+}
